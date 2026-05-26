@@ -1,5 +1,6 @@
-import Image from "next/image";
-import { useState, useEffect } from "react";
+"use client";
+
+import { useEffect, useState } from "react";
 
 // Define types for messages and token usage
 interface Message {
@@ -18,28 +19,35 @@ export default function Home() {
   const [inputValue, setInputValue] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [historyLoaded, setHistoryLoaded] = useState(false);
   const [tokenUsage, setTokenUsage] = useState<TokenUsage>({
     promptTokens: 0,
     completionTokens: 0,
     totalTokens: 0,
   });
 
-  // Load conversation history from localStorage on component mount
+  // Load conversation history on client after mount to avoid SSR/CSR mismatch.
   useEffect(() => {
-    if (typeof window !== "undefined") {
+    try {
       const savedMessages = localStorage.getItem("conversationHistory");
       if (savedMessages) {
-        setMessages(JSON.parse(savedMessages));
+        const parsed = JSON.parse(savedMessages);
+        if (Array.isArray(parsed)) {
+          setMessages(parsed);
+        }
       }
+    } catch {
+      // Ignore malformed localStorage payloads.
+    } finally {
+      setHistoryLoaded(true);
     }
   }, []);
 
   // Save conversation history to localStorage after each message update
   useEffect(() => {
-    if (typeof window !== "undefined") {
-      localStorage.setItem("conversationHistory", JSON.stringify(messages));
-    }
-  }, [messages]);
+    if (!historyLoaded) return;
+    localStorage.setItem("conversationHistory", JSON.stringify(messages));
+  }, [messages, historyLoaded]);
 
   const handleSendMessage = async () => {
     if (!inputValue.trim()) return;
@@ -52,10 +60,9 @@ export default function Home() {
     setError(null);
 
     try {
-      const response = await fetch("https://api.groq.com/v1/chat", {
+      const response = await fetch("/api/chat", {
         method: "POST",
         headers: {
-          Authorization: "Bearer <tu_clave>",
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
@@ -64,7 +71,12 @@ export default function Home() {
       });
 
       if (!response.ok) {
-        throw new Error(`Error: ${response.status} ${response.statusText}`);
+        const errorPayload = (await response.json().catch(() => null)) as
+          | { error?: string }
+          | null;
+        const errorMessage =
+          errorPayload?.error ?? `Error: ${response.status} ${response.statusText}`;
+        throw new Error(errorMessage);
       }
 
       const data = await response.json();
@@ -84,7 +96,11 @@ export default function Home() {
         totalTokens: prevUsage.totalTokens + prompt_tokens + completion_tokens,
       }));
     } catch (err) {
-      setError("Ocurrió un error al procesar tu solicitud. Por favor, intenta nuevamente.");
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Ocurrió un error al procesar tu solicitud. Por favor, intenta nuevamente."
+      );
     } finally {
       setIsLoading(false);
     }
@@ -97,65 +113,89 @@ export default function Home() {
     }
   };
 
+  const showSkeleton = !historyLoaded && messages.length === 0;
+  const canSend = inputValue.trim().length > 0 && !isLoading;
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the page.tsx file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
+    <main className="chat-page">
+      <div className="chat-glow chat-glow-a" aria-hidden="true" />
+      <div className="chat-glow chat-glow-b" aria-hidden="true" />
+
+      <section className="chat-shell">
+        <header className="chat-header">
+          <p className="chat-kicker">Asistente IA</p>
+          <h1 className="chat-title">Conversa en tiempo real</h1>
+        </header>
+
+        <div className="chat-scroll" role="log" aria-live="polite">
+        {showSkeleton && (
+          <div className="chat-skeleton" aria-hidden="true">
+            <div className="chat-skeleton-row left">
+              <div className="chat-skeleton-bubble" />
+            </div>
+            <div className="chat-skeleton-row right">
+              <div className="chat-skeleton-bubble" />
+            </div>
+            <div className="chat-skeleton-row left">
+              <div className="chat-skeleton-bubble" />
+            </div>
+          </div>
+        )}
+        {messages.map((msg, index) => (
+          <div
+            key={index}
+            className={`chat-row ${msg.sender === "user" ? "user" : "ai"}`}
+            style={{ animationDelay: `${Math.min(index * 45, 300)}ms` }}
           >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={16}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
+            <div className={`chat-bubble ${msg.sender === "user" ? "user" : "ai"}`}>
+              {msg.text}
+            </div>
+          </div>
+        ))}
         </div>
-      </main>
-    </div>
+
+        {isLoading && <div className="chat-status">Pensando...</div>}
+        {error && <div className="chat-error">{error}</div>}
+
+        <div className="chat-composer">
+          <input
+            type="text"
+            value={inputValue}
+            onChange={(e) => setInputValue(e.target.value)}
+            className="chat-input"
+            placeholder="Escribe tu mensaje..."
+            onKeyDown={(e) => {
+              if (e.key === "Enter") handleSendMessage();
+            }}
+          />
+          <button
+            onClick={handleSendMessage}
+            className="chat-send"
+            disabled={!canSend}
+            aria-label="Enviar"
+          >
+            Enviar
+          </button>
+        </div>
+
+        <div className="chat-footer-grid">
+          <button onClick={handleClearConversation} className="chat-clear">
+            Borrar conversacion
+          </button>
+
+          <aside className="chat-metrics" aria-label="Metricas de tokens">
+            <h2>Metricas de Tokens</h2>
+            <div className="chat-metrics-grid">
+              <span>Prompt</span>
+              <b>{tokenUsage.promptTokens}</b>
+              <span>Completado</span>
+              <b>{tokenUsage.completionTokens}</b>
+              <span>Total</span>
+              <b>{tokenUsage.totalTokens}</b>
+            </div>
+          </aside>
+        </div>
+      </section>
+    </main>
   );
 }
